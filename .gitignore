@@ -22,3 +22,4 @@ keystore.properties
 promo-video/
 
 src-tauri/binaries
+local.properties
