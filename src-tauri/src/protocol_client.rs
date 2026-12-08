@@ -212,7 +212,7 @@ fn host_is_private_or_loopback(host: &str) -> bool {
         || v4.is_link_local()
         || v4.is_unspecified()
         || v4.is_broadcast()
-        || v4.is_reserved()
+        || v4.octets()[0] >= 240 // 240.0.0.0/4 reserved (is_reserved() masih unstable di Rust stable)
     }
     std::net::IpAddr::V6(v6) => {
       v6.is_loopback()
