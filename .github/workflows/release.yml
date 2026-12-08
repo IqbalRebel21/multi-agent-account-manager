@@ -84,7 +84,7 @@ jobs:
           dmg_out="$dmg_dir/account-manager-macos-universal.dmg"
           ok=0
           for attempt in 1 2 3 4 5; do
-            if hdiutil create -volname "叠号" -srcfolder "$dmg_stage" -ov -format UDZO "$dmg_out"; then
+            if hdiutil create -volname "Rebel 21 Agent" -srcfolder "$dmg_stage" -ov -format UDZO "$dmg_out"; then
               ok=1
               break
             fi
@@ -272,7 +272,7 @@ jobs:
           cp "$mac_tar" "$pub_dir/account-manager-macos-universal.app.tar.gz"
           cp "$mac_dmg" "$pub_dir/account-manager-macos-universal.dmg"
           cp "$win_exe" "$pub_dir/account-manager-windows-x64-setup.exe"
-          cp "$android_apk" "$pub_dir/account-manager-android-universal-release.apk"
+          cp "$android_apk" "$pub_dir/rebel-21-agent-android-universal-release.apk"
           cp "$ios_ipa" "$pub_dir/account-manager-ios-unsigned.ipa"
 
           cfg_version=$(jq -r '.version' src-tauri/tauri.conf.json)
@@ -288,8 +288,8 @@ jobs:
           mac_size=$(stat -c%s "$pub_dir/account-manager-macos-universal.app.tar.gz")
           win_sha=$(sha256sum "$pub_dir/account-manager-windows-x64-setup.exe" | awk '{print $1}')
           win_size=$(stat -c%s "$pub_dir/account-manager-windows-x64-setup.exe")
-          apk_sha=$(sha256sum "$pub_dir/account-manager-android-universal-release.apk" | awk '{print $1}')
-          apk_size=$(stat -c%s "$pub_dir/account-manager-android-universal-release.apk")
+          apk_sha=$(sha256sum "$pub_dir/rebel-21-agent-android-universal-release.apk" | awk '{print $1}')
+          apk_size=$(stat -c%s "$pub_dir/rebel-21-agent-android-universal-release.apk")
           ipa_sha=$(sha256sum "$pub_dir/account-manager-ios-unsigned.ipa" | awk '{print $1}')
           ipa_size=$(stat -c%s "$pub_dir/account-manager-ios-unsigned.ipa")
 
@@ -314,7 +314,7 @@ jobs:
             --arg win_url "${base_url}/account-manager-windows-x64-setup.exe" \
             --arg win_sha "$win_sha" \
             --argjson win_size "$win_size" \
-            --arg apk_url "${base_url}/account-manager-android-universal-release.apk" \
+            --arg apk_url "${base_url}/rebel-21-agent-android-universal-release.apk" \
             --arg apk_sha "$apk_sha" \
             --argjson apk_size "$apk_size" \
             --arg ipa_url "${base_url}/account-manager-ios-unsigned.ipa" \
@@ -341,7 +341,7 @@ jobs:
                 android: {
                   url: $apk_url,
                   sha256: $apk_sha,
-                  filename: "account-manager-android-universal-release.apk",
+                  filename: "rebel-21-agent-android-universal-release.apk",
                   size: $apk_size
                 },
                 ios: {
@@ -364,13 +364,13 @@ jobs:
             "$pub_dir/account-manager-macos-universal.app.tar.gz"
             "$pub_dir/account-manager-macos-universal.dmg"
             "$pub_dir/account-manager-windows-x64-setup.exe"
-            "$pub_dir/account-manager-android-universal-release.apk"
+            "$pub_dir/rebel-21-agent-android-universal-release.apk"
             "$pub_dir/account-manager-ios-unsigned.ipa"
             "$pub_dir/latest.json"
           )
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
-            gh release edit "$RELEASE_TAG" --title "叠号 $RELEASE_TAG" --notes-file "$pub_dir/release-notes.txt"
+            gh release edit "$RELEASE_TAG" --title "Rebel 21 Agent $RELEASE_TAG" --notes-file "$pub_dir/release-notes.txt"
           else
             extra_args=()
             if [ "${{ github.ref_type }}" != "tag" ]; then
@@ -378,6 +378,6 @@ jobs:
             fi
             gh release create "$RELEASE_TAG" "${files[@]}" \
               "${extra_args[@]}" \
-              --title "叠号 $RELEASE_TAG" \
+              --title "Rebel 21 Agent $RELEASE_TAG" \
               --notes-file "$pub_dir/release-notes.txt"
           fi
