@@ -48,6 +48,7 @@
     "allow-send-direct-message",
     "allow-resolve-direct-approval",
     "allow-clear-direct-chat",
+    "allow-delete-direct-chat",
     "allow-cancel-direct-message",
     "allow-retry-direct-message",
     "allow-export-chat-markdown",

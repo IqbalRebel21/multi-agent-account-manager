@@ -13138,6 +13138,62 @@ impl SessionManager {
     Ok(snap)
   }
 
+  /// 真正删除某账号本地直聊记录（含历史话题），仅删除本机副本，
+  /// 不触碰云端历史、登录状态与 Cookie；与 clear_direct_chat 不同，
+  /// 这里不做归档，数据不再保留在本地 store 中。
+  pub async fn delete_direct_chat(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    raw_provider: &str,
+    raw_uuid: &str,
+  ) -> Result<ManagerSnapshot, String> {
+    let provider_id = ProviderId::parse(raw_provider).ok_or_else(|| "无效的服务标识".to_string())?;
+    let uuid = normalize_uuid(raw_uuid).ok_or_else(|| "无效的账号 UUID".to_string())?;
+    if provider_id.is_cue() {
+      self.stop_cue_realtime_listener(&uuid);
+    }
+    let snap = {
+      let mut locked = self.inner.lock().await;
+      let display_label = if provider_id.is_external() {
+        locked
+          .store
+          .external_agents
+          .iter()
+          .find(|e| e.account_key() == AccountKey { provider_id: provider_id.clone(), uuid: uuid.clone() })
+          .map(|e| e.name.clone())
+          .unwrap_or_else(|| "API / CLI".to_string())
+      } else {
+        resolve_provider(&provider_id)
+          .ok_or_else(|| "未找到对应的服务配置".to_string())?
+          .info
+          .short_name
+      };
+      if let Some(chat) = locked.store.cue_direct_chats.iter_mut().find(|c| {
+        c.provider_id.as_ref().unwrap_or(&ProviderId::cue()) == &provider_id
+          && c.account_uuid == uuid
+      }) {
+        chat.messages.clear();
+        chat.archived_topics.clear();
+        chat.active_topic_id = None;
+        chat.active_topic_title = None;
+        chat.thread_url = None;
+        chat.last_remote_event_id = None;
+      }
+      if provider_id.is_xiaodou() {
+        locked.xiaodou_pending_clear.insert(AccountKey {
+          provider_id: provider_id.clone(),
+          uuid: uuid.clone(),
+        });
+      }
+      save_store_atomic(&locked.store_path, &locked.store)?;
+      self.mark_store_dirty();
+      locked.notice = Some(format!("已删除 {} 的本地直聊记录", display_label));
+      Self::snapshot_from_locked(&locked)
+    };
+    self.emit_snapshot(app, &snap);
+    Ok(snap)
+  }
+
   pub async fn switch_direct_chat_topic(
     self: &Arc<Self>,
     app: &AppHandle,

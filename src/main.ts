@@ -235,6 +235,7 @@ type ModalMode =
       saving?: boolean;
     }
   | { kind: "delete-group"; group: GroupChatRecord }
+  | { kind: "clear-direct-chat"; providerId: ProviderId; uuid: string; displayName: string }
   | {
       kind: "settings";
       minimizeToTray: boolean;
@@ -4061,7 +4062,7 @@ async function setModal(next: ModalMode): Promise<void> {
     document.querySelector<HTMLTextAreaElement>("#modal-group-context-input")?.focus();
   } else if (next.kind === "settings") {
     document.querySelector<HTMLInputElement>("#modal-shortcut-input")?.focus();
-  } else if (next.kind === "remove" || next.kind === "delete-group") {
+  } else if (next.kind === "remove" || next.kind === "delete-group" || next.kind === "clear-direct-chat") {
     document.querySelector<HTMLButtonElement>("#modal-confirm-btn")?.focus();
   }
 }
@@ -5377,6 +5378,20 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
         <div class="modal-card">
           <div class="modal-title">${tHtml("删除群聊「{0}」", escapeHtml(modal.group.name))}</div>
           <div class="modal-desc">${tHtml("将删除该群聊及本地群聊记录。各成员账号与原生网页历史不受影响。")}</div>
+          <div class="modal-footer">
+            <button id="modal-cancel-btn" class="btn" type="button">${tHtml("取消")}</button>
+            <button id="modal-confirm-btn" class="btn danger" type="button">${tHtml("确认删除")}</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+  if (modal.kind === "clear-direct-chat") {
+    return `
+      <div class="${modalOverlayClass()}" role="dialog" aria-modal="true">
+        <div class="modal-card">
+          <div class="modal-title">${tHtml("清空对话「{0}」", escapeHtml(modal.displayName))}</div>
+          <div class="modal-desc">${tHtml("将删除该账号本地直聊记录（含历史话题）。仅删除本机副本，不影响云端历史、登录状态与 Cookie。")}</div>
           <div class="modal-footer">
             <button id="modal-cancel-btn" class="btn" type="button">${tHtml("取消")}</button>
             <button id="modal-confirm-btn" class="btn danger" type="button">${tHtml("确认删除")}</button>
@@ -7202,6 +7217,7 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
 
   const archivedTopics: DirectChatTopic[] = directChat?.archivedTopics ?? [];
   const hasTopics = archivedTopics.length > 0;
+  const canClearDirect = allMessages.length > 0 || hasTopics || Boolean(directChat?.threadUrl);
   const activeTopicTitle = directChat?.activeTopicTitle?.trim() || t("当前对话");
   const topicsPopoverHtml =
     directTopicsOpen && (hasTopics || allMessages.length > 0)
@@ -7251,6 +7267,7 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
           <button id="direct-export-md-btn" class="btn" type="button" title="${tHtml("导出为 Markdown")}" ${allMessages.length === 0 ? "disabled" : ""}>${ICON_EXPORT}</button>
           ${hasTopics ? `<div class="direct-topics-wrap"><button id="direct-topics-toggle-btn" class="btn ${directTopicsOpen ? "primary" : ""}" type="button" title="${tHtml("切换历史话题")}">${ICON_HISTORY}<span>${tHtml("话题({0})", archivedTopics.length)}</span></button>${topicsPopoverHtml}</div>` : ""}
           <button id="cue-direct-new-topic-btn" class="btn" type="button" ${!canNewTopic || cueStageBusy ? "disabled" : ""}>${tHtml("新对话")}</button>
+          <button id="direct-clear-chat-btn" class="btn" type="button" title="${tHtml("清空对话")}" ${!canClearDirect || cueStageBusy ? "disabled" : ""}>${tHtml("清空对话")}</button>
           ${cfg.extraHeaderActionsHtml}
           ${cfg.logoutBtnHtml ?? ""}
         </div>
@@ -7274,6 +7291,7 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
           <button id="direct-search-toggle-btn" class="wx-hdr-btn icon-only ${directSearchOpen ? "active" : ""}" type="button" title="${tHtml("搜索当前对话")}">${ICON_SEARCH}</button>
           ${hasTopics ? `<div class="direct-topics-wrap"><button id="direct-topics-toggle-btn" class="wx-hdr-btn ${directTopicsOpen ? "active" : ""}" type="button" title="${tHtml("历史话题")}">${tHtml("话题({0})", archivedTopics.length)}</button>${topicsPopoverHtml}</div>` : ""}
           <button id="cue-direct-new-topic-btn" class="wx-hdr-btn" type="button" ${!canNewTopic || cueStageBusy ? "disabled" : ""}>${tHtml("新对话")}</button>
+          <button id="direct-clear-chat-btn" class="wx-hdr-btn icon-only" type="button" title="${tHtml("清空对话")}" ${!canClearDirect || cueStageBusy ? "disabled" : ""}>${ICON_TRASH}</button>
           ${cfg.extraHeaderActionsHtml}
           ${cfg.logoutBtnHtml ?? ""}
           ${cfg.isModal && !isMobile ? `<button id="modal-cancel-btn" class="ghost-icon-btn" type="button" aria-label="${tHtml("关闭")}">✕</button>` : ""}
@@ -12646,6 +12664,15 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         });
       });
     });
+    document.querySelector("#direct-clear-chat-btn")?.addEventListener("click", () => {
+      directTopicsOpen = false;
+      void setModal({
+        kind: "clear-direct-chat",
+        providerId: activeDirectPid,
+        uuid: activeCueUuid,
+        displayName: activeDirectTarget.displayName,
+      });
+    });
   }
 
   ensureXiaodouQrLifecycle(activeDirectTarget);
@@ -14164,6 +14191,13 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     } else if (currentModal.kind === "delete-group") {
       await setModal({ kind: "none" });
       await callCommand("delete_group_chat", { groupId: currentModal.group.id });
+    } else if (currentModal.kind === "clear-direct-chat") {
+      await setModal({ kind: "none" });
+      directTopicsOpen = false;
+      await callCommand("delete_direct_chat", {
+        providerId: currentModal.providerId,
+        uuid: currentModal.uuid,
+      });
     } else if (currentModal.kind === "proxy-pool") {
       if (currentModal.saving) return;
       const lines = currentModal.proxiesDraft
