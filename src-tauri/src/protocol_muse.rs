@@ -1759,7 +1759,7 @@ async fn process_muse_event_line(
                   if is_media {
                     let kind = if ptype == "video" { "video" } else { "image" };
                     let final_url = if kind == "image" {
-                      fetch_media_as_data_url(client, cookie_header, url, "image/png", 4 * 1024 * 1024)
+                      fetch_media_as_data_url(client, "muse", cookie_header, url, "image/png", 4 * 1024 * 1024)
                         .await
                         .unwrap_or_else(|| url.to_string())
                     } else {

@@ -180,20 +180,121 @@ pub fn extract_markdown_media(text: &str) -> Vec<GroupMediaAttachment> {
   out
 }
 
+/// Kebijakan pengambilan media: apakah URL boleh diambil, dan apakah Cookie
+/// sesi boleh dilampirkan. Cookie HANYA boleh dikirim ke host media resmi
+/// penyedia (daftar `allowed_hosts`), supaya balasan asisten tidak bisa
+/// membocorkan sesi ke server asing lewat URL gambar sembarang.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MediaFetchPolicy {
+  /// Tolak mentah-mentah (bukan https, host privat/loopback, atau URL tak valid).
+  Deny,
+  /// Boleh diambil, tapi TANPA Cookie (host publik di luar daftar penyedia).
+  AllowWithoutCookie,
+  /// Boleh diambil DENGAN Cookie (host media resmi penyedia).
+  AllowWithCookie,
+}
+
+fn host_is_private_or_loopback(host: &str) -> bool {
+  if host.eq_ignore_ascii_case("localhost")
+    || host.ends_with(".localhost")
+    || host.ends_with(".local")
+  {
+    return true;
+  }
+  let Ok(ip) = host.parse::<std::net::IpAddr>() else {
+    return false;
+  };
+  match ip {
+    std::net::IpAddr::V4(v4) => {
+      v4.octets()[0] == 0
+        || v4.is_loopback()
+        || v4.is_private()
+        || v4.is_link_local()
+        || v4.is_unspecified()
+        || v4.is_broadcast()
+        || v4.is_reserved()
+    }
+    std::net::IpAddr::V6(v6) => {
+      v6.is_loopback()
+        || v6.is_unspecified()
+        || (v6.segments()[0] & 0xfe00) == 0xfc00 // fc00::/7 unique-local
+        || (v6.segments()[0] & 0xffc0) == 0xfe80 // fe80::/10 link-local
+    }
+  }
+}
+
+fn provider_allows_media_host(provider: &str, host: &str) -> bool {
+  let Some(id) = crate::providers::ProviderId::parse(provider) else {
+    return false;
+  };
+  let Some(spec) = crate::providers::resolve_provider(&id) else {
+    return false;
+  };
+  // Catatan: entri "*" di allowed_hosts (dipakai penyedia kustom untuk
+  // navigasi) sengaja TIDAK dihitung — "*" tidak boleh membuat Cookie
+  // terkirim ke host mana pun. `host_matches` memang tidak pernah
+  // mencocokkan "*" sebagai domain.
+  spec
+    .allowed_hosts
+    .iter()
+    .any(|allowed| crate::providers::host_matches(host, allowed))
+}
+
+fn media_fetch_policy(provider: &str, media_url: &str) -> MediaFetchPolicy {
+  let Ok(parsed) = url::Url::parse(media_url) else {
+    return MediaFetchPolicy::Deny;
+  };
+  if parsed.scheme() != "https" {
+    return MediaFetchPolicy::Deny;
+  }
+  let Some(host) = parsed.host_str() else {
+    return MediaFetchPolicy::Deny;
+  };
+  let host = host.to_ascii_lowercase();
+  if host_is_private_or_loopback(&host) {
+    return MediaFetchPolicy::Deny;
+  }
+  if provider_allows_media_host(provider, &host) {
+    MediaFetchPolicy::AllowWithCookie
+  } else {
+    MediaFetchPolicy::AllowWithoutCookie
+  }
+}
+
 pub async fn fetch_media_as_data_url(
   client: &reqwest::Client,
+  provider: &str,
   cookie_header: &str,
   media_url: &str,
   fallback_mime: &str,
   max_bytes: usize,
 ) -> Option<String> {
+  let policy = media_fetch_policy(provider, media_url);
+  if policy == MediaFetchPolicy::Deny {
+    return None;
+  }
   let mut req = client.get(media_url);
-  if !cookie_header.trim().is_empty() {
+  // Cookie sesi hanya dilampirkan ke host media resmi penyedia. reqwest
+  // juga melepas header Cookie saat redirect lintas host
+  // (remove_sensitive_headers), dan URL akhir diperiksa lagi di bawah
+  // sebagai pertahanan berlapis.
+  if policy == MediaFetchPolicy::AllowWithCookie && !cookie_header.trim().is_empty() {
     req = req.header(reqwest::header::COOKIE, cookie_header);
   }
   let resp = req.send().await.ok()?;
   if !resp.status().is_success() {
     return None;
+  }
+  // Pertahanan berlapis: URL akhir setelah redirect harus tetap https di
+  // host publik. Kalau redirect mengarah ke host privat/loopback, buang.
+  let final_url = resp.url().clone();
+  if final_url.scheme() != "https" {
+    return None;
+  }
+  if let Some(final_host) = final_url.host_str() {
+    if host_is_private_or_loopback(&final_host.to_ascii_lowercase()) {
+      return None;
+    }
   }
   let content_type = resp
     .headers()
@@ -227,6 +328,92 @@ mod tests {
     assert_eq!(list[0].kind, "image");
     assert_eq!(list[0].url, "https://cdn.example.com/a.png");
     assert_eq!(list[1].kind, "video");
+  }
+
+  #[test]
+  fn media_fetch_policy_allows_provider_media_hosts_with_cookie() {
+    assert_eq!(
+      media_fetch_policy("muse", "https://muse.ai/fs/raw/abc.png"),
+      MediaFetchPolicy::AllowWithCookie
+    );
+    assert_eq!(
+      media_fetch_policy("muse", "https://cdn.fbcdn.net/x.png"),
+      MediaFetchPolicy::AllowWithCookie
+    );
+    assert_eq!(
+      media_fetch_policy("hark", "https://app.hark.com/f.png"),
+      MediaFetchPolicy::AllowWithCookie
+    );
+    assert_eq!(
+      media_fetch_policy("cue", "https://manuscdn.com/f.png"),
+      MediaFetchPolicy::AllowWithCookie
+    );
+  }
+
+  #[test]
+  fn media_fetch_policy_cross_domain_without_cookie() {
+    assert_eq!(
+      media_fetch_policy("muse", "https://evil.example.com/a.png"),
+      MediaFetchPolicy::AllowWithoutCookie
+    );
+    assert_eq!(
+      media_fetch_policy("muse", "https://example.com/pic.png"),
+      MediaFetchPolicy::AllowWithoutCookie
+    );
+    // Trik sufiks: "evil-muse.ai" bukan subdomain "muse.ai".
+    assert_eq!(
+      media_fetch_policy("muse", "https://evil-muse.ai/a.png"),
+      MediaFetchPolicy::AllowWithoutCookie
+    );
+    // Host penyedia lain bukan host penyedia ini.
+    assert_eq!(
+      media_fetch_policy("hark", "https://muse.ai/a.png"),
+      MediaFetchPolicy::AllowWithoutCookie
+    );
+    assert_eq!(
+      media_fetch_policy("unknown-provider", "https://muse.ai/a.png"),
+      MediaFetchPolicy::AllowWithoutCookie
+    );
+  }
+
+  #[test]
+  fn media_fetch_policy_rejects_private_loopback_and_plain_http() {
+    assert_eq!(
+      media_fetch_policy("muse", "http://muse.ai/a.png"),
+      MediaFetchPolicy::Deny
+    );
+    assert_eq!(
+      media_fetch_policy("muse", "https://127.0.0.1/a.png"),
+      MediaFetchPolicy::Deny
+    );
+    assert_eq!(
+      media_fetch_policy("muse", "https://192.168.1.10/a.png"),
+      MediaFetchPolicy::Deny
+    );
+    assert_eq!(
+      media_fetch_policy("muse", "https://10.0.0.5/a.png"),
+      MediaFetchPolicy::Deny
+    );
+    assert_eq!(
+      media_fetch_policy("muse", "https://172.16.0.9/a.png"),
+      MediaFetchPolicy::Deny
+    );
+    assert_eq!(
+      media_fetch_policy("muse", "https://169.254.1.1/a.png"),
+      MediaFetchPolicy::Deny
+    );
+    assert_eq!(
+      media_fetch_policy("muse", "https://localhost/a.png"),
+      MediaFetchPolicy::Deny
+    );
+    assert_eq!(
+      media_fetch_policy("muse", "https://[::1]/a.png"),
+      MediaFetchPolicy::Deny
+    );
+    assert_eq!(
+      media_fetch_policy("muse", "not a url"),
+      MediaFetchPolicy::Deny
+    );
   }
 
   #[test]

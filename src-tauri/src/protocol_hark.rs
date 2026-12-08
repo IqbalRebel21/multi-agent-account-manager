@@ -1143,6 +1143,7 @@ async fn poll_hark_reply(
             let resolved_url = if kind == "image" {
               fetch_media_as_data_url(
                 client,
+                "hark",
                 cookie_header,
                 &full_url,
                 mime.as_deref().unwrap_or("image/png"),

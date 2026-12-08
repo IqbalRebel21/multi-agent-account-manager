@@ -1205,6 +1205,7 @@ pub async fn convert_attachments_to_media(
     let final_url = if kind == "image" {
       fetch_media_as_data_url(
         client,
+        "cue",
         cookie_header,
         &url,
         mime.as_deref().unwrap_or("image/png"),
